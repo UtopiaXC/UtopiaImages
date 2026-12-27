@@ -262,7 +262,7 @@
 
           <n-form label-placement="left" label-width="140">
             <n-form-item :label="$t('setup.adminUsername') + ' *'">
-              <n-input v-model:value="form.admin.username" placeholder="admin" />
+              <n-input v-model:value="form.admin.username" :placeholder="$t('setup.adminUsernamePlaceholder')" />
             </n-form-item>
             <n-form-item :label="$t('setup.adminNickname') + ' *'">
               <n-input v-model:value="form.admin.nickname" :placeholder="$t('setup.nicknamePlaceholder')" />
@@ -360,7 +360,7 @@ const form = ref({
     encryption: 'ssl'
   },
   admin: {
-    username: 'admin',
+    username: '',
     nickname: '',
     email: '',
     password: ''

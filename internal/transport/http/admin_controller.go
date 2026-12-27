@@ -484,12 +484,13 @@ func (ctrl *AdminController) UpdateUser(c *gin.Context) {
 		ctrl.db.Where("user_id = ?", user.ID).Delete(&model.ApiToken{})
 	}
 
-	if err := ctrl.db.Model(&user).Updates(updates).Error; err != nil {
+	if err := ctrl.db.Model(&model.User{}).Where("id = ?", user.ID).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": common.SanitizeError(err)})
 		return
 	}
-	ctrl.db.Preload("Role").Where("id = ?", user.ID).First(&user)
-	c.JSON(http.StatusOK, gin.H{"message": "User updated", "user": user})
+	var updatedUser model.User
+	ctrl.db.Preload("Role").Where("id = ?", user.ID).First(&updatedUser)
+	c.JSON(http.StatusOK, gin.H{"message": "User updated", "user": updatedUser})
 }
 
 func (ctrl *AdminController) DeleteUser(c *gin.Context) {
