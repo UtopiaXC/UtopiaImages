@@ -31,6 +31,50 @@
             <n-form-item :label="$t('adminSettings.siteDesc')">
               <n-input v-model:value="settings.site_description" style="max-width: 400px;" />
             </n-form-item>
+            <n-form-item :label="$t('adminSettings.systemVersion')">
+              <div style="display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 640px;">
+                <n-input :value="systemVersion" disabled style="max-width: 400px;" />
+                <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                  <n-button size="small" secondary :loading="checkingUpdate" @click="handleCheckUpdate">
+                    <template #icon>
+                      <n-icon><CloudDownloadOutline /></n-icon>
+                    </template>
+                    {{ $t('adminSettings.checkUpdate') }}
+                  </n-button>
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <n-switch v-model:value="includePrerelease" size="small" />
+                    <span style="font-size: 13px; color: #aaa;">{{ $t('adminSettings.includePrerelease') }}</span>
+                  </div>
+                  <template v-if="updateCheckError">
+                    <span style="font-size: 13px; color: #e88080;">{{ updateCheckError }}</span>
+                  </template>
+                  <template v-else-if="updateCheckResult">
+                    <span v-if="updateCheckResult.not_found" style="font-size: 13px; color: #888;">
+                      {{ $t('adminSettings.noReleaseFound') }}
+                    </span>
+                    <span v-else-if="updateCheckResult.has_update" style="font-size: 13px; color: #f2c97d;">
+                      {{ $t('adminSettings.newVersionAvailable', { version: updateCheckResult.latest_version }) }}
+                      <template v-if="updateCheckResult.is_prerelease">
+                        ({{ $t('adminSettings.prereleaseTag') }})
+                      </template>
+                    </span>
+                    <span v-else style="font-size: 13px; color: #63e2b7;">
+                      {{ $t('adminSettings.upToDate') }}
+                    </span>
+                  </template>
+                  <a
+                    v-if="updateReleaseUrl"
+                    :href="updateReleaseUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style="font-size: 13px; color: #63e2b7; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;"
+                  >
+                    {{ $t('adminSettings.viewReleaseNotes') }}
+                    <n-icon size="14"><OpenOutline /></n-icon>
+                  </a>
+                </div>
+              </div>
+            </n-form-item>
             <n-form-item :label="$t('adminSettings.baseUrl')">
               <div style="display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 500px;">
                 <n-input
@@ -623,10 +667,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { useMessage } from 'naive-ui'
-import { InformationCircleOutline } from '@vicons/ionicons5'
+import { InformationCircleOutline, CloudDownloadOutline, OpenOutline } from '@vicons/ionicons5'
 import { useI18n } from 'vue-i18n'
 import { api, getApiErrorMessage } from '../api/client'
-import { setSiteInfo, updateDocumentTitle } from '../utils/site'
+import { siteInfo, fetchSiteInfo, setSiteInfo, updateDocumentTitle } from '../utils/site'
 
 const message = useMessage()
 const { t } = useI18n()
@@ -678,6 +722,36 @@ const faviconTimestamp = ref(Date.now())
 const faviconUrl = computed(() => `/favicon.ico?v=${faviconTimestamp.value}`)
 const uploadingFavicon = ref(false)
 const restoringFavicon = ref(false)
+
+const systemVersion = computed(() => siteInfo.value.version || '-')
+const includePrerelease = ref(false)
+const checkingUpdate = ref(false)
+const updateCheckError = ref('')
+const updateCheckResult = ref<{
+  current_version: string
+  latest_version: string
+  has_update: boolean
+  is_prerelease: boolean
+  release_url: string
+  not_found?: boolean
+} | null>(null)
+const updateReleaseUrl = computed(() => updateCheckResult.value?.release_url || '')
+
+const handleCheckUpdate = async () => {
+  checkingUpdate.value = true
+  updateCheckError.value = ''
+  try {
+    const res = await api.get('/admin/version/check', {
+      params: { include_prerelease: includePrerelease.value }
+    })
+    updateCheckResult.value = res.data
+  } catch (err: any) {
+    updateCheckResult.value = null
+    updateCheckError.value = err.response?.data?.error || t('adminSettings.checkUpdateFailed')
+  } finally {
+    checkingUpdate.value = false
+  }
+}
 
 const handleFaviconUpload = async ({ file, onFinish, onError }: any) => {
   uploadingFavicon.value = true
@@ -1072,6 +1146,7 @@ const clearDerivedCache = async () => {
 }
 
 onMounted(() => {
+  fetchSiteInfo()
   loadSettings()
   loadCacheStats()
 })

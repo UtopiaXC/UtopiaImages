@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -78,6 +79,7 @@ func (ctrl *SettingsController) RegisterRoutes(rg *gin.RouterGroup) {
 		admin.POST("/favicon", ctrl.UploadFavicon)
 		admin.DELETE("/favicon", ctrl.DeleteFavicon)
 		admin.POST("/smtp/test", ctrl.TestSMTPConnection)
+		admin.GET("/version/check", ctrl.CheckUpdate)
 	}
 }
 
@@ -959,4 +961,224 @@ func (ctrl *SettingsController) handleGuestUploadChange(enableVal string, cleanG
 		}
 	}
 	return nil
+}
+
+const (
+	defaultGitHubReleasesPage = "https://github.com/UtopiaXC/UtopiaImages/releases/latest"
+	defaultGitHubRepoPath     = "/repos/UtopiaXC/UtopiaImages/releases"
+)
+
+var (
+	githubAPIBaseURL = "https://api.github.com"
+	updateHTTPClient = &http.Client{Timeout: 10 * time.Second}
+)
+
+type githubRelease struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	HTMLURL     string `json:"html_url"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+	PublishedAt string `json:"published_at"`
+}
+
+func (ctrl *SettingsController) CheckUpdate(c *gin.Context) {
+	includePrerelease := c.Query("include_prerelease") == "true" || c.Query("include_prerelease") == "1"
+	currentVersion := strings.TrimSpace(config.Version)
+	if currentVersion == "" {
+		currentVersion = "v0.0.0"
+	}
+
+	endpoint := strings.TrimRight(githubAPIBaseURL, "/") + defaultGitHubRepoPath
+	if includePrerelease {
+		endpoint += "?per_page=20"
+	} else {
+		endpoint += "/latest"
+	}
+
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to build update check request"})
+		return
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "UtopiaImages/"+currentVersion)
+
+	resp, err := updateHTTPClient.Do(req)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Failed to fetch release information from GitHub: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		c.JSON(http.StatusOK, gin.H{
+			"current_version": currentVersion,
+			"latest_version":  "",
+			"has_update":      false,
+			"is_prerelease":   false,
+			"release_url":     defaultGitHubReleasesPage,
+			"not_found":       true,
+		})
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("GitHub API returned HTTP %d", resp.StatusCode)})
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Failed to read release response"})
+		return
+	}
+
+	var target *githubRelease
+	if includePrerelease {
+		var releases []githubRelease
+		if err := json.Unmarshal(body, &releases); err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Failed to parse release list"})
+			return
+		}
+		for i := range releases {
+			if releases[i].Draft || strings.TrimSpace(releases[i].TagName) == "" {
+				continue
+			}
+			if target == nil || compareVersions(target.TagName, releases[i].TagName) < 0 {
+				target = &releases[i]
+			}
+		}
+	} else {
+		var rel githubRelease
+		if err := json.Unmarshal(body, &rel); err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Failed to parse release info"})
+			return
+		}
+		if strings.TrimSpace(rel.TagName) != "" {
+			target = &rel
+		}
+	}
+
+	if target == nil {
+		c.JSON(http.StatusOK, gin.H{
+			"current_version": currentVersion,
+			"latest_version":  "",
+			"has_update":      false,
+			"is_prerelease":   false,
+			"release_url":     defaultGitHubReleasesPage,
+			"not_found":       true,
+		})
+		return
+	}
+
+	releaseURL := strings.TrimSpace(target.HTMLURL)
+	if !strings.HasPrefix(releaseURL, "https://github.com/UtopiaXC/UtopiaImages/") {
+		releaseURL = defaultGitHubReleasesPage
+	}
+
+	hasUpdate := compareVersions(currentVersion, target.TagName) < 0
+	c.JSON(http.StatusOK, gin.H{
+		"current_version": currentVersion,
+		"latest_version":  target.TagName,
+		"has_update":      hasUpdate,
+		"is_prerelease":   target.Prerelease,
+		"release_url":     releaseURL,
+		"release_name":    target.Name,
+		"published_at":    target.PublishedAt,
+	})
+}
+
+func splitVersionParts(v string) (core []int, prerelease []string) {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	if idx := strings.IndexByte(v, '+'); idx != -1 {
+		v = v[:idx]
+	}
+	preStr := ""
+	if idx := strings.IndexByte(v, '-'); idx != -1 {
+		preStr = v[idx+1:]
+		v = v[:idx]
+	}
+	for _, part := range strings.Split(v, ".") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil {
+			n = 0
+		}
+		core = append(core, n)
+	}
+	if preStr != "" {
+		prerelease = strings.Split(preStr, ".")
+	}
+	return core, prerelease
+}
+
+func compareVersions(a, b string) int {
+	coreA, preA := splitVersionParts(a)
+	coreB, preB := splitVersionParts(b)
+
+	maxCore := len(coreA)
+	if len(coreB) > maxCore {
+		maxCore = len(coreB)
+	}
+	for i := 0; i < maxCore; i++ {
+		va, vb := 0, 0
+		if i < len(coreA) {
+			va = coreA[i]
+		}
+		if i < len(coreB) {
+			vb = coreB[i]
+		}
+		if va < vb {
+			return -1
+		}
+		if va > vb {
+			return 1
+		}
+	}
+
+	if len(preA) == 0 && len(preB) == 0 {
+		return 0
+	}
+	if len(preA) == 0 {
+		return 1
+	}
+	if len(preB) == 0 {
+		return -1
+	}
+
+	maxPre := len(preA)
+	if len(preB) > maxPre {
+		maxPre = len(preB)
+	}
+	for i := 0; i < maxPre; i++ {
+		if i >= len(preA) {
+			return -1
+		}
+		if i >= len(preB) {
+			return 1
+		}
+		pa, pb := preA[i], preB[i]
+		if pa == pb {
+			continue
+		}
+		na, errA := strconv.Atoi(pa)
+		nb, errB := strconv.Atoi(pb)
+		switch {
+		case errA == nil && errB == nil:
+			if na < nb {
+				return -1
+			}
+			return 1
+		case errA == nil && errB != nil:
+			return -1
+		case errA != nil && errB == nil:
+			return 1
+		default:
+			if pa < pb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
